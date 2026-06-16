@@ -13,11 +13,8 @@ function Chat() {
   const [input, setInput] = useState("");
   
   // 🚀 AUTO-DETECT USER LOGIC FOR TESTING
-  // Agar browser normal hai to 'asma', agar Incognito (private window) hai to auto 'ali' ban jaye
   const [currentUser] = useState(() => {
     const isIncognito = window.crypto && window.navigator.maxTouchPoints === 0 && !window.sidebar;
-    // Check if we are running in an incognito-like environment or alternative tab
-    // Standard quick bypass: Normal window = asma, Incognito window window name/detection = ali
     return window.location.hash === "#ali" || localStorage.getItem("test_user") === "ali" ? "ali" : "asma";
   });
   
@@ -28,6 +25,13 @@ function Chat() {
   // Search input state
   const [searchUsername, setSearchUsername] = useState("");
   const chatEndRef = useRef(null);
+
+  // ==========================================
+  // NEW STATES & REFS FOR TYPING INDICATOR (SAFE ZONE)
+  // ==========================================
+  const [isPeerTyping, setIsPeerTyping] = useState(false);
+  const [typingUsername, setTypingUsername] = useState("");
+  const typingTimeoutRef = useRef(null);
 
   // Default lists set karne ke liye according to current user
   useEffect(() => {
@@ -55,23 +59,42 @@ function Chat() {
       .catch((err) => {
         console.log("Using local simulation mode", err);
       });
+
+    // Jab bhi active user change ho, purana typing status reset ho jaye
+    setIsPeerTyping(false);
   }, [activeChatUser, currentUser]);
 
-  // 2. Socket Message Listener
+  // 2. Socket Message & Typing Listener
   useEffect(() => {
     if (!socket) return;
 
     const handleIncoming = (newMessage) => {
       if (
-        (newMessage.sender === currentUser && newMessage.receiver === activeChatUser) ||
-        (newMessage.sender === activeChatUser && newMessage.receiver === currentUser)
+        (newMessage.sender.toLowerCase() === currentUser.toLowerCase() && newMessage.receiver.toLowerCase() === activeChatUser.toLowerCase()) ||
+        (newMessage.sender.toLowerCase() === activeChatUser.toLowerCase() && newMessage.receiver.toLowerCase() === currentUser.toLowerCase())
       ) {
         setMessages((prev) => [...prev, newMessage]);
       }
     };
 
+    // FIXED: Case-insensitive matching aur proper typing state updates
+    const handleUserTyping = (data) => {
+      if (
+        data.sender.toLowerCase() === activeChatUser.toLowerCase() && 
+        data.receiver.toLowerCase() === currentUser.toLowerCase()
+      ) {
+        setTypingUsername(data.sender);
+        setIsPeerTyping(data.isTyping);
+      }
+    };
+
     socket.on("receiveMessage", handleIncoming);
-    return () => socket.off("receiveMessage", handleIncoming);
+    socket.on("userTyping", handleUserTyping); 
+
+    return () => {
+      socket.off("receiveMessage", handleIncoming);
+      socket.off("userTyping", handleUserTyping); 
+    };
   }, [activeChatUser, currentUser]);
 
   useEffect(() => {
@@ -104,12 +127,29 @@ function Chat() {
 
     if (socket && socket.connected) {
       socket.emit("sendMessage", chatPayload);
+      socket.emit("stopTyping", { sender: currentUser, receiver: activeChatUser });
     } else {
-      // Local UI fallback sync testing
       setMessages((prev) => [...prev, chatPayload]);
     }
     
     setInput("");
+  };
+
+  // NEW: Input field handler with debounce timeout
+  const handleInputChange = (e) => {
+    setInput(e.target.value); 
+
+    if (!socket || !socket.connected || !activeChatUser) return;
+
+    // Backend ko alert bhejein ke typing start ho gayi hai
+    socket.emit("typing", { sender: currentUser, receiver: activeChatUser });
+
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+
+    // 1.5 seconds tak mazeed type na karne par status hatane ka signal bhejhein
+    typingTimeoutRef.current = setTimeout(() => {
+      socket.emit("stopTyping", { sender: currentUser, receiver: activeChatUser });
+    }, 1500);
   };
 
   return (
@@ -170,7 +210,7 @@ function Chat() {
                 key={index}
                 style={{
                   ...styles.messageRow,
-                  justifyContent: isMe ? "flex-end" : "flex-start",
+                  justifyContent: isMe ? "flex-end" : "flex-start", // FIXED: 'justify' to 'justifyContent'
                 }}
               >
                 <div
@@ -185,6 +225,14 @@ function Chat() {
               </div>
             );
           })}
+          
+          {/* NEW: TYPING STATUS INDICATOR UI DISPLAY */}
+          {isPeerTyping && (
+            <div style={styles.typingIndicator}>
+              {typingUsername} is typing...
+            </div>
+          )}
+          
           <div ref={chatEndRef} />
         </div>
 
@@ -193,7 +241,7 @@ function Chat() {
             <input
               type="text"
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={handleInputChange}
               placeholder="Message..."
               style={styles.chatInputField}
               disabled={!activeChatUser}
@@ -230,6 +278,9 @@ const styles = {
   inputWrapper: { display: "flex", alignItems: "center", border: "1px solid #dbdbdb", borderRadius: "22px", padding: "4px 12px 4px 16px" },
   chatInputField: { flex: 1, border: "none", outline: "none", height: "36px", fontSize: "14px" },
   sendButton: { background: "none", border: "none", color: "#0095f6", fontWeight: "600", fontSize: "14px", cursor: "pointer" },
+  
+  // FIXED: 'italic: true' badal kar 'fontStyle: "italic"' kiya gaya hai
+  typingIndicator: { fontSize: "12px", color: "#8e8e8e", fontStyle: "italic", padding: "5px 10px", alignSelf: "flex-start" }
 };
 
 export default Chat;
